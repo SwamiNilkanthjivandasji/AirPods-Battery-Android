@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity() {
 
         btnRescan.setOnClickListener {
             stopScan()
+            tvStatus.text = "ફરી સ્કેન કરી રહ્યા છીએ... કેસ ખોલો"
             startBleScan()
         }
 
@@ -61,23 +62,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 101) startBleScan()
+        if (requestCode == 101) {
+            val granted = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+            if (granted) {
+                startBleScan()
+            } else {
+                tvStatus.text = "Bluetooth અને Location પરમિશન જરૂરી છે"
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
     private fun startBleScan() {
-        if (bleScanner == null) {
+        val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        val adapter = bluetoothManager.adapter
+        if (adapter == null || !adapter.isEnabled) {
             tvStatus.text = "કૃપા કરીને Bluetooth ચાલુ કરો"
             return
         }
-        if (isScanning) return
 
-        // Apple Manufacturer ID = 0x004C (76)
-        val filter = ScanFilter.Builder()
-            .setManufacturerData(0x004C, byteArrayOf())
-            .build()
+        bleScanner = adapter.bluetoothLeScanner
+        if (bleScanner == null) {
+            tvStatus.text = "BLE Scanner ઉપલબ્ધ નથી"
+            return
+        }
+        if (isScanning) return
 
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -85,13 +100,16 @@ class MainActivity : AppCompatActivity() {
 
         isScanning = true
         tvStatus.text = "AirPods શોધી રહ્યા છીએ... કેસ ખોલો"
-        bleScanner?.startScan(listOf(filter), settings, scanCallback)
+        bleScanner?.startScan(null, settings, scanCallback)
     }
 
     @SuppressLint("MissingPermission")
     private fun stopScan() {
         if (isScanning) {
-            bleScanner?.stopScan(scanCallback)
+            try {
+                bleScanner?.stopScan(scanCallback)
+            } catch (_: Exception) {
+            }
             isScanning = false
         }
     }
@@ -99,13 +117,10 @@ class MainActivity : AppCompatActivity() {
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val data = result.scanRecord?.getManufacturerSpecificData(0x004C) ?: return
+            if (result.rssi < -95) return
 
-            // Apple Proximity Pairing Message (0x07) લંબાઈ ઓછામાં ઓછી 27 bytes હોય છે
-            if (data.size >= 27 && data[0] == 0x07.toByte()) {
-                // નજીકના AirPods (RSSI > -75) જ પકડવા
-                if (result.rssi < -75) return
-
-                val statusByte = data[5].toInt() and 0xFF
+            if (data.size >= 8 && data[0] == 0x07.toByte()) {
+                val statusByte = if (data.size > 5) (data[5].toInt() and 0xFF) else 0
                 val podsByte = data[6].toInt() and 0xFF
                 val caseAndChargeByte = data[7].toInt() and 0xFF
 
@@ -120,7 +135,7 @@ class MainActivity : AppCompatActivity() {
                 val caseCharging = (caseAndChargeByte and 0x40) != 0
 
                 runOnUiThread {
-                    tvStatus.text = "કનેક્ટેડ (Signal: ${result.rssi} dBm)"
+                    tvStatus.text = "BLE Packet મળ્યો (Signal: ${result.rssi} dBm)"
                     tvLeft.text = formatBattery(leftRaw, leftCharging)
                     tvRight.text = formatBattery(rightRaw, rightCharging)
                     tvCase.text = formatBattery(caseRaw, caseCharging)
