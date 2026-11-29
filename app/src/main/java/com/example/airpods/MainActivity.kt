@@ -1,19 +1,17 @@
 package com.example.airpods
 
 import android.Manifest
-import android.content.Intent
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.*
+import android.content.Context
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
-import android.provider.Settings
 import android.widget.Button
-import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
@@ -21,14 +19,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvLeft: TextView
     private lateinit var tvRight: TextView
     private lateinit var tvCase: TextView
-    private lateinit var pbLeft: ProgressBar
-    private lateinit var pbRight: ProgressBar
-    private lateinit var pbCase: ProgressBar
-    private lateinit var tvDebug: TextView
-    private lateinit var btnService: Button
-    private lateinit var btnOverlay: Button
-
-    private val listener: () -> Unit = { runOnUiThread { render() } }
+    private var bleScanner: BluetoothLeScanner? = null
+    private var isScanning = false
+    private var packetCount = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,73 +31,33 @@ class MainActivity : AppCompatActivity() {
         tvLeft = findViewById(R.id.tvLeft)
         tvRight = findViewById(R.id.tvRight)
         tvCase = findViewById(R.id.tvCase)
-        pbLeft = findViewById(R.id.pbLeft)
-        pbRight = findViewById(R.id.pbRight)
-        pbCase = findViewById(R.id.pbCase)
-        tvDebug = findViewById(R.id.tvDebug)
-        btnService = findViewById(R.id.btnService)
-        btnOverlay = findViewById(R.id.btnOverlay)
+        val btnRescan = findViewById<Button>(R.id.btnRescan)
 
-        btnService.setOnClickListener { toggleService() }
-        btnOverlay.setOnClickListener {
-            startActivity(
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-            )
+        btnRescan.setOnClickListener {
+            packetCount = 0
+            stopScan()
+            tvStatus.text = "ફરી સ્કેન કરી રહ્યા છીએ... કેસ ખોલો"
+            startBleScan()
         }
 
-        requestPermissionsOrStart()
+        checkPermissionsAndScan()
     }
 
-    override fun onStart() {
-        super.onStart()
-        PodsBus.addListener(listener)
-        render()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        updateOverlayButton()
-    }
-
-    override fun onStop() {
-        PodsBus.removeListener(listener)
-        super.onStop()
-    }
-
-    // ---- permissions -------------------------------------------------------------------------
-
-    private fun neededPermissions(): List<String> {
-        // Android 12+ needs FINE and COARSE location requested together, otherwise the request is ignored.
-        val p = mutableListOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        )
+    private fun checkPermissionsAndScan() {
+        val permissions = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            p.add(Manifest.permission.BLUETOOTH_SCAN)
+            permissions.add(Manifest.permission.BLUETOOTH_SCAN)
+            permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            p.add(Manifest.permission.POST_NOTIFICATIONS)
+
+        val missing = permissions.filter {
+            ActivityCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-        return p
-    }
 
-    private fun granted(permission: String): Boolean =
-        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
-
-    private fun hasScanPermissions(): Boolean {
-        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) return false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            !granted(Manifest.permission.BLUETOOTH_SCAN)
-        ) return false
-        return true
-    }
-
-    private fun requestPermissionsOrStart() {
-        val missing = neededPermissions().filter { !granted(it) }
-        if (missing.isEmpty()) {
-            startPodsService()
+        if (missing.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 101)
         } else {
-            ActivityCompat.requestPermissions(this, missing.toTypedArray(), REQ_PERMS)
+            startBleScan()
         }
     }
 
@@ -114,78 +67,109 @@ class MainActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQ_PERMS) return
-        if (hasScanPermissions()) {
-            startPodsService()
-        } else {
-            PodsBus.statusText =
-                "Nearby devices અને Location (Precise) પરમિશન આપો. જરૂર પડે તો ફોનની App settings માં જઈને આપો."
-            render()
-        }
-    }
-
-    // ---- service -----------------------------------------------------------------------------
-
-    private fun startPodsService() {
-        if (PodsBus.running) return
-        ContextCompat.startForegroundService(this, Intent(this, PodsScanService::class.java))
-    }
-
-    private fun toggleService() {
-        if (PodsBus.running) {
-            stopService(Intent(this, PodsScanService::class.java))
-        } else if (hasScanPermissions()) {
-            startPodsService()
-        } else {
-            requestPermissionsOrStart()
-        }
-    }
-
-    // ---- UI ----------------------------------------------------------------------------------
-
-    private fun updateOverlayButton() {
-        if (Settings.canDrawOverlays(this)) {
-            btnOverlay.text = "કેસ ખોલતાં પોપઅપ: ચાલુ ✓"
-            btnOverlay.isEnabled = false
-        } else {
-            btnOverlay.text = "કેસ ખોલતાં પોપઅપ માટે પરમિશન આપો"
-            btnOverlay.isEnabled = true
-        }
-    }
-
-    private fun render() {
-        btnService.text = if (PodsBus.running) "બેકગ્રાઉન્ડ સ્કેન બંધ કરો" else "સ્કેન શરૂ કરો"
-
-        val r = PodsBus.last
-        if (r == null) {
-            tvStatus.text = PodsBus.statusText.ifEmpty { "AirPods નું કેસ ખોલો..." }
-            tvLeft.text = "--%"
-            tvRight.text = "--%"
-            tvCase.text = "--%"
-            pbLeft.progress = 0
-            pbRight.progress = 0
-            pbCase.progress = 0
-        } else {
-            val ageSec = (SystemClock.elapsedRealtime() - r.timeMs) / 1000
-            tvStatus.text = if (PodsBus.running || PodsBus.statusText.isEmpty()) {
-                "AirPods મળ્યા  •  Signal ${r.rssi} dBm  •  ${ageSec}s પહેલા"
+        if (requestCode == 101) {
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+                startBleScan()
             } else {
-                PodsBus.statusText
+                tvStatus.text = "પરમિશન Allow કરો (Settings > Apps > AirPods Battery)"
             }
-            tvLeft.text = PodsFormat.pct(r.left, r.leftCharging)
-            tvRight.text = PodsFormat.pct(r.right, r.rightCharging)
-            tvCase.text = PodsFormat.pct(r.casePct, r.caseCharging)
-            pbLeft.progress = r.left.coerceAtLeast(0)
-            pbRight.progress = r.right.coerceAtLeast(0)
-            pbCase.progress = r.casePct.coerceAtLeast(0)
         }
-
-        val d = PodsBus.diag
-        tvDebug.text = "ડિબગ: BLE ${d.total} | Apple ${d.apple} | AirPods(0x07) ${d.pods}\n" +
-            "છેલ્લું: ${d.lastHex.ifEmpty { "-" }}"
     }
 
-    companion object {
-        private const val REQ_PERMS = 101
+    @SuppressLint("MissingPermission")
+    private fun startBleScan() {
+        val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        val adapter = bluetoothManager.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            tvStatus.text = "Bluetooth ચાલુ કરો"
+            return
+        }
+
+        bleScanner = adapter.bluetoothLeScanner
+        if (bleScanner == null) {
+            tvStatus.text = "BLE Scanner ઉપલબ્ધ નથી"
+            return
+        }
+        if (isScanning) return
+
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+
+        isScanning = true
+        tvStatus.text = "Apple BLE packets શોધી રહ્યા છીએ... કેસ ખોલો"
+        bleScanner?.startScan(null, settings, scanCallback)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopScan() {
+        if (isScanning) {
+            try {
+                bleScanner?.stopScan(scanCallback)
+            } catch (_: Exception) {
+            }
+            isScanning = false
+        }
+    }
+
+    private fun toHex(bytes: ByteArray): String =
+        bytes.joinToString(" ") { String.format("%02X", it.toInt() and 0xFF) }
+
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val scanRecord = result.scanRecord ?: return
+            val appleData = scanRecord.getManufacturerSpecificData(0x004C) ?: return
+
+            packetCount++
+            val hexStr = toHex(appleData)
+            val devName = try { result.device?.name ?: "NoName" } catch (_: Exception) { "NoName" }
+
+            var leftText = "--%"
+            var rightText = "--%"
+            var caseText = "--%"
+
+            if (appleData.size >= 8 && appleData[0] == 0x07.toByte()) {
+                val statusByte = if (appleData.size > 5) (appleData[5].toInt() and 0xFF) else 0
+                val podsByte = appleData[6].toInt() and 0xFF
+                val caseAndChargeByte = appleData[7].toInt() and 0xFF
+                val isFlipped = (statusByte and 0x02) == 0x00
+
+                val leftRaw = if (isFlipped) (podsByte shr 4) and 0x0F else podsByte and 0x0F
+                val rightRaw = if (isFlipped) podsByte and 0x0F else (podsByte shr 4) and 0x0F
+                val caseRaw = caseAndChargeByte and 0x0F
+
+                val leftCharging = if (isFlipped) (caseAndChargeByte and 0x20) != 0 else (caseAndChargeByte and 0x10) != 0
+                val rightCharging = if (isFlipped) (caseAndChargeByte and 0x10) != 0 else (caseAndChargeByte and 0x20) != 0
+                val caseCharging = (caseAndChargeByte and 0x40) != 0
+
+                leftText = formatBattery(leftRaw, leftCharging)
+                rightText = formatBattery(rightRaw, rightCharging)
+                caseText = formatBattery(caseRaw, caseCharging)
+            }
+
+            runOnUiThread {
+                tvStatus.text = "Pkts: $packetCount | RSSI: ${result.rssi} | $devName\n004C: $hexStr"
+                tvLeft.text = leftText
+                tvRight.text = rightText
+                tvCase.text = caseText
+            }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            runOnUiThread {
+                tvStatus.text = "BLE Scan Failed (Code: $errorCode) — Location/Bluetooth ચેક કરો"
+            }
+        }
+    }
+
+    private fun formatBattery(raw: Int, isCharging: Boolean): String {
+        if (raw > 10 || raw < 0) return "--%"
+        val pct = if (raw == 10) 100 else (raw * 10)
+        return if (isCharging) "$pct% ⚡" else "$pct%"
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        stopScan()
     }
 }
