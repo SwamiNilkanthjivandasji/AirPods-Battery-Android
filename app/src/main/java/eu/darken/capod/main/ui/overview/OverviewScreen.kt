@@ -625,8 +625,9 @@ private fun ToolbarTitle(upgradeInfo: UpgradeRepo.Info) {
 
     Text(
         text = brandTitle(
-            includeQualifier = upgradeInfo.isPro,
-            highlightQualifier = upgradeInfo.isPro,
+            // SwamiPods: no tier word ("FOSS" / "Pro") next to the app name.
+            includeQualifier = false,
+            highlightQualifier = false,
             highlightColor = highlight,
         ),
     )

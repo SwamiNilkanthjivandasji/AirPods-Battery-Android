@@ -92,7 +92,7 @@ class PopUpWindow @Inject constructor(
         val margin = (24 * dm.density).toInt()
         width = minOf(dm.widthPixels - margin * 2, (400 * dm.density).toInt())
         y = 0
-        title = "CAPod popup"
+        title = "SwamiPods popup"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             fitInsetsTypes = 0
         }

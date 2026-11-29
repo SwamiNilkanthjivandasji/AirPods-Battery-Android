@@ -1,6 +1,7 @@
 package eu.darken.capod.reaction.ui.popup
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -40,6 +43,7 @@ import eu.darken.capod.main.ui.components.PodRing
 import eu.darken.capod.main.ui.overview.cards.components.SignalIndicator
 import eu.darken.capod.monitor.core.PodDevice
 import eu.darken.capod.pods.core.apple.PodModel
+import eu.darken.capod.pods.core.apple.ble.devices.DualApplePods
 import eu.darken.capod.pods.core.apple.ble.formatBatteryPercent
 import eu.darken.capod.pods.core.apple.ble.getBatteryIcon
 
@@ -57,6 +61,17 @@ fun PopUpContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                // Drag handle: the popup can be swiped down to dismiss
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.22f)),
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
                 // Header: label + signal indicator (sits right after the text)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -77,7 +92,20 @@ fun PopUpContent(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = if (device.caseLidState == DualApplePods.LidState.OPEN) {
+                        stringResource(R.string.poddeck_popup_case_open)
+                    } else {
+                        stringResource(R.string.poddeck_popup_connected)
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    letterSpacing = 1.sp,
+                )
+
+                Spacer(modifier = Modifier.height(22.dp))
 
                 // Device-specific content
                 when {

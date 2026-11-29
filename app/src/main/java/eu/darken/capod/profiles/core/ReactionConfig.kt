@@ -11,8 +11,8 @@ data class ReactionConfig(
     val onePodMode: Boolean = false,
     val autoConnect: Boolean = false,
     val autoConnectCondition: AutoConnectCondition = AutoConnectCondition.WHEN_SEEN,
-    val showPopUpOnCaseOpen: Boolean = false,
-    val showPopUpOnConnection: Boolean = false,
+    val showPopUpOnCaseOpen: Boolean = true,
+    val showPopUpOnConnection: Boolean = true,
     val conversationAction: ConversationAction = ConversationAction.NOTHING,
     /** Percentage to lower media volume by when [conversationAction] is LOWER_VOLUME (clamped 10..90 on use). */
     val conversationVolumeReduction: Int = DEFAULT_CONVERSATION_VOLUME_REDUCTION,

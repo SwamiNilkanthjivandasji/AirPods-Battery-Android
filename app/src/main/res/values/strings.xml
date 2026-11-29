@@ -625,4 +625,6 @@
     <string name="poddeck_left" translatable="false">Left</string>
     <string name="poddeck_right" translatable="false">Right</string>
     <string name="poddeck_case" translatable="false">Case</string>
+    <string name="poddeck_popup_case_open" translatable="false">Case open</string>
+    <string name="poddeck_popup_connected" translatable="false">Connected</string>
 </resources>
