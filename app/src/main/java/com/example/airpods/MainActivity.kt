@@ -3,7 +3,10 @@ package com.example.airpods
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
-import android.bluetooth.le.*
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -12,6 +15,7 @@ import android.widget.Button
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -113,7 +117,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toHex(bytes: ByteArray): String =
-        bytes.joinToString(" ") { String.format("%02X", it.toInt() and 0xFF) }
+        bytes.joinToString(" ") { b -> String.format(Locale.US, "%02X", b.toInt() and 0xFF) }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -122,7 +126,6 @@ class MainActivity : AppCompatActivity() {
 
             packetCount++
             val hexStr = toHex(appleData)
-            val devName = try { result.device?.name ?: "NoName" } catch (_: Exception) { "NoName" }
 
             var leftText = "--%"
             var rightText = "--%"
@@ -148,7 +151,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             runOnUiThread {
-                tvStatus.text = "Pkts: $packetCount | RSSI: ${result.rssi} | $devName\n004C: $hexStr"
+                tvStatus.text = "Pkts: $packetCount | RSSI: ${result.rssi}\n004C: $hexStr"
                 tvLeft.text = leftText
                 tvRight.text = rightText
                 tvCase.text = caseText
@@ -157,7 +160,7 @@ class MainActivity : AppCompatActivity() {
 
         override fun onScanFailed(errorCode: Int) {
             runOnUiThread {
-                tvStatus.text = "BLE Scan Failed (Code: $errorCode) — Location/Bluetooth ચેક કરો"
+                tvStatus.text = "BLE Scan Failed (Code: $errorCode)"
             }
         }
     }
