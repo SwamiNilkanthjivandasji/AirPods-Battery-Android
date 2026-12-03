@@ -193,10 +193,15 @@ class PodsScanService : Service() {
             return
         }
 
-        val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        if (!LocationManagerCompat.isLocationEnabled(lm)) {
-            fail("Turn on Location (GPS) for Bluetooth LE scanning")
-            return
+        // Only Android 11 and below require Location to be ON for BLE scanning.
+        // On Android 12+, Bluetooth-only scanning works without Location.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            if (!LocationManagerCompat.isLocationEnabled(lm)) {
+                PodsBus.statusText = "Connected via Bluetooth (GPS off)"
+                PodsBus.notifyChanged()
+                return
+            }
         }
 
         val sc = adapter.bluetoothLeScanner

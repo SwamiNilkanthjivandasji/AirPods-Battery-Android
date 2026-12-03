@@ -198,10 +198,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun ensurePermissionsAndStart() {
-        val required = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        val required = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             required.add(Manifest.permission.BLUETOOTH_SCAN)
             required.add(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            required.add(Manifest.permission.ACCESS_FINE_LOCATION)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             required.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -225,17 +227,19 @@ class MainActivity : AppCompatActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_PERMS) {
-            val scanOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val btOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) ==
+                    PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
                     PackageManager.PERMISSION_GRANTED
             } else {
                 ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
                     PackageManager.PERMISSION_GRANTED
             }
-            if (scanOk) {
+            if (btOk) {
                 startMonitorService()
             } else {
-                PodsBus.statusText = "Bluetooth & Location permissions required"
+                PodsBus.statusText = "Bluetooth permission required"
                 renderState()
             }
         }
