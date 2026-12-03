@@ -3,6 +3,7 @@ package com.nilkanth.airpods
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -34,9 +35,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var boltLeft: ImageView
     private lateinit var boltRight: ImageView
     private lateinit var boltCase: ImageView
+    private lateinit var tvLeftPlace: TextView
+    private lateinit var tvRightPlace: TextView
+
+    private lateinit var tvAapStatus: TextView
+    private lateinit var btnAncOff: MaterialButton
+    private lateinit var btnAncTransparency: MaterialButton
+    private lateinit var btnAncAdaptive: MaterialButton
+    private lateinit var btnAncOn: MaterialButton
+    private lateinit var btnReconnectAap: MaterialButton
 
     private lateinit var switchService: SwitchMaterial
     private lateinit var switchPopup: SwitchMaterial
+    private lateinit var switchEarDetect: SwitchMaterial
+    private lateinit var switchConvAware: SwitchMaterial
     private lateinit var tvOverlaySub: TextView
     private lateinit var btnGrantOverlay: MaterialButton
     private lateinit var btnPreviewPopup: MaterialButton
@@ -65,13 +77,33 @@ class MainActivity : AppCompatActivity() {
         boltLeft = findViewById(R.id.boltLeft)
         boltRight = findViewById(R.id.boltRight)
         boltCase = findViewById(R.id.boltCase)
+        tvLeftPlace = findViewById(R.id.tvLeftPlace)
+        tvRightPlace = findViewById(R.id.tvRightPlace)
+
+        tvAapStatus = findViewById(R.id.tvAapStatus)
+        btnAncOff = findViewById(R.id.btnAncOff)
+        btnAncTransparency = findViewById(R.id.btnAncTransparency)
+        btnAncAdaptive = findViewById(R.id.btnAncAdaptive)
+        btnAncOn = findViewById(R.id.btnAncOn)
+        btnReconnectAap = findViewById(R.id.btnReconnectAap)
 
         switchService = findViewById(R.id.switchService)
         switchPopup = findViewById(R.id.switchPopup)
+        switchEarDetect = findViewById(R.id.switchEarDetect)
+        switchConvAware = findViewById(R.id.switchConvAware)
         tvOverlaySub = findViewById(R.id.tvOverlaySub)
         btnGrantOverlay = findViewById(R.id.btnGrantOverlay)
         btnPreviewPopup = findViewById(R.id.btnPreviewPopup)
         tvSignalInfo = findViewById(R.id.tvSignalInfo)
+
+        btnAncOff.setOnClickListener { AapClient.setAncMode(AncMode.OFF); renderAapState() }
+        btnAncTransparency.setOnClickListener { AapClient.setAncMode(AncMode.TRANSPARENCY); renderAapState() }
+        btnAncAdaptive.setOnClickListener { AapClient.setAncMode(AncMode.ADAPTIVE); renderAapState() }
+        btnAncOn.setOnClickListener { AapClient.setAncMode(AncMode.ANC); renderAapState() }
+        btnReconnectAap.setOnClickListener {
+            AapClient.ensureConnected(this, forceReconnect = true)
+            tvAapStatus.text = "Connecting…"
+        }
 
         switchService.setOnCheckedChangeListener { _, isChecked ->
             if (updatingSwitches) return@setOnCheckedChangeListener
@@ -93,6 +125,21 @@ class MainActivity : AppCompatActivity() {
             renderOverlayState()
         }
 
+        switchEarDetect.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingSwitches) return@setOnCheckedChangeListener
+            PodsPrefs.setAutoPlayPause(this, isChecked)
+            if (PodsBus.aap.connected) {
+                AapClient.setEarDetectionEnabled(isChecked)
+            }
+        }
+
+        switchConvAware.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingSwitches) return@setOnCheckedChangeListener
+            if (PodsBus.aap.connected) {
+                AapClient.setConversationalAwareness(isChecked)
+            }
+        }
+
         btnGrantOverlay.setOnClickListener { openOverlaySettings() }
 
         btnPreviewPopup.setOnClickListener {
@@ -109,6 +156,8 @@ class MainActivity : AppCompatActivity() {
                 leftCharging = false,
                 rightCharging = false,
                 caseCharging = true,
+                leftPlacement = PodPlacement.IN_EAR,
+                rightPlacement = PodPlacement.IN_EAR,
                 isCaseOpen = true,
                 rssi = -52,
                 timeMs = SystemClock.elapsedRealtime()
@@ -127,6 +176,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (PodsBus.running && !PodsBus.aap.connected) {
+            AapClient.ensureConnected(this)
+        }
         renderState()
     }
 
@@ -194,13 +246,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderState() {
         val reading = PodsBus.last
-        tvModelTitle.text = reading?.modelName ?: "AirPods"
+        tvModelTitle.text = reading?.modelName ?: PodsBus.aap.deviceName ?: "AirPods"
         tvStatus.text = PodsBus.statusText.ifEmpty {
             if (PodsBus.running) "Open your AirPods case" else "Monitor paused"
         }
 
         val dotColor = when {
-            reading != null && PodsBus.running -> Color.rgb(52, 199, 89)
+            (reading != null || PodsBus.aap.connected) && PodsBus.running -> Color.rgb(52, 199, 89)
             PodsBus.running -> Color.rgb(10, 132, 255)
             else -> Color.rgb(142, 142, 147)
         }
@@ -213,19 +265,67 @@ class MainActivity : AppCompatActivity() {
             bindRing(ringLeft, tvLeft, boltLeft, reading.left, reading.leftCharging)
             bindRing(ringRight, tvRight, boltRight, reading.right, reading.rightCharging)
             bindRing(ringCase, tvCase, boltCase, reading.casePct, reading.caseCharging)
+            bindPlacement(tvLeftPlace, reading.leftPlacement)
+            bindPlacement(tvRightPlace, reading.rightPlacement)
             tvSignalInfo.text = "Signal ${reading.rssi} dBm"
         } else {
             bindRing(ringLeft, tvLeft, boltLeft, -1, false)
             bindRing(ringRight, tvRight, boltRight, -1, false)
             bindRing(ringCase, tvCase, boltCase, -1, false)
+            bindPlacement(tvLeftPlace, PodPlacement.DISCONNECTED)
+            bindPlacement(tvRightPlace, PodPlacement.DISCONNECTED)
             tvSignalInfo.text = ""
         }
 
         updatingSwitches = true
         switchService.isChecked = PodsBus.running
+        switchEarDetect.isChecked = PodsPrefs.isAutoPlayPause(this)
         updatingSwitches = false
 
+        renderAapState()
         renderOverlayState()
+    }
+
+    private fun renderAapState() {
+        val aap = PodsBus.aap
+        val connected = aap.connected
+        tvAapStatus.text = if (connected) "Connected" else "Connect AirPods audio"
+        tvAapStatus.setTextColor(
+            if (connected) Color.rgb(52, 199, 89) else Color.rgb(142, 142, 147)
+        )
+        btnReconnectAap.visibility = if (connected) View.GONE else View.VISIBLE
+
+        styleAncButton(btnAncOff, aap.ancMode == AncMode.OFF, connected)
+        styleAncButton(btnAncTransparency, aap.ancMode == AncMode.TRANSPARENCY, connected)
+        styleAncButton(btnAncAdaptive, aap.ancMode == AncMode.ADAPTIVE, connected)
+        styleAncButton(btnAncOn, aap.ancMode == AncMode.ANC, connected)
+
+        updatingSwitches = true
+        switchConvAware.isEnabled = connected
+        if (aap.conversationalAwareness != null) {
+            switchConvAware.isChecked = aap.conversationalAwareness
+        }
+        updatingSwitches = false
+    }
+
+    private fun styleAncButton(btn: MaterialButton, active: Boolean, enabled: Boolean) {
+        btn.isEnabled = enabled
+        btn.alpha = if (enabled) 1f else 0.45f
+        val bg = if (active && enabled) Color.rgb(10, 132, 255) else Color.rgb(44, 44, 46)
+        btn.backgroundTintList = ColorStateList.valueOf(bg)
+    }
+
+    private fun bindPlacement(tv: TextView, placement: PodPlacement) {
+        if (placement == PodPlacement.DISCONNECTED) {
+            tv.visibility = View.GONE
+            return
+        }
+        tv.visibility = View.VISIBLE
+        tv.text = placement.label
+        tv.setTextColor(
+            if (placement == PodPlacement.IN_EAR) Color.rgb(52, 199, 89)
+            else Color.rgb(142, 142, 147)
+        )
     }
 
     private fun renderOverlayState() {

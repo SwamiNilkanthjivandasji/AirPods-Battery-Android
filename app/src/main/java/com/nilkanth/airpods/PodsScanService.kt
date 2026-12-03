@@ -17,18 +17,21 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.LocationManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.KeyEvent
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 
 /**
- * Foreground service that scans for AirPods BLE broadcasts, updates [PodsBus],
- * maintains a rich battery notification, and triggers the iPhone-style popup on case open.
+ * Foreground service that scans for AirPods BLE broadcasts, maintains an AAP L2CAP
+ * connection for ANC & 1%-resolution battery + In-Ear detection, updates the rich
+ * notification, and shows the iPhone-style popup on case open.
  */
 class PodsScanService : Service() {
 
@@ -46,6 +49,10 @@ class PodsScanService : Service() {
     private var lastNotifKey = ""
     private var wasCaseOpen = false
     private var lastPopupMs = 0L
+    private var lastAapAttemptMs = 0L
+
+    private var wasInEar: Boolean? = null
+    private var pausedByEarDetection = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -65,6 +72,16 @@ class PodsScanService : Service() {
             stopSelf()
             return
         }
+
+        AapClient.setListener { aapState ->
+            PodsBus.aap = aapState
+            mergeAapIntoLast(aapState)
+            handleEarMediaControl(aapState.leftPlacement, aapState.rightPlacement)
+            PodsBus.last?.let { updateNotification(it, SystemClock.elapsedRealtime()) }
+            PodsBus.notifyChanged()
+        }
+        AapClient.ensureConnected(this)
+
         PodsBus.statusText = "Listening for AirPods…"
         PodsBus.notifyChanged()
     }
@@ -79,9 +96,12 @@ class PodsScanService : Service() {
                 PodsBus.last?.let { PopupOverlay.show(this, it) }
                 return START_NOT_STICKY
             }
+            ACTION_RECONNECT_AAP -> {
+                AapClient.ensureConnected(this, forceReconnect = true)
+            }
         }
         startScan()
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     @SuppressLint("MissingPermission")
@@ -177,8 +197,8 @@ class PodsScanService : Service() {
                 val parsed = PodsParser.parse(data, result.rssi, now)
                 if (parsed != null && result.rssi >= MIN_RSSI) {
                     val prev = PodsBus.last
-                    // Preserve last known case/pod levels for the same model when a single frame omits them (0xF)
-                    val reading = if (prev != null && prev.modelCode == parsed.modelCode &&
+                    val aap = PodsBus.aap
+                    val cached = if (prev != null && prev.modelCode == parsed.modelCode &&
                         now - prev.timeMs < CACHE_TTL_MS
                     ) {
                         parsed.copy(
@@ -191,15 +211,25 @@ class PodsScanService : Service() {
                         parsed
                     }
 
+                    val reading = applyAapOverrides(cached, aap)
+
                     val appeared = now - lastPacketMs > APPEAR_GAP_MS
                     val caseJustOpened = !wasCaseOpen && reading.isCaseOpen && (now - lastPopupMs > APPEAR_GAP_MS)
                     wasCaseOpen = reading.isCaseOpen
                     lastPacketMs = now
 
+                    // Try connecting AAP L2CAP if not connected yet
+                    if (!aap.connected && now - lastAapAttemptMs > AAP_RETRY_GAP_MS) {
+                        lastAapAttemptMs = now
+                        AapClient.ensureConnected(this)
+                    }
+
                     PodsBus.last = reading
                     PodsBus.statusText = if (reading.isCaseOpen) "Case Open" else "Connected"
                     publishDiag(now, force = true)
                     updateNotification(reading, now)
+                    handleEarMediaControl(reading.leftPlacement, reading.rightPlacement)
+
                     if (PodsPrefs.isPopupEnabled(this) &&
                         (appeared || caseJustOpened) &&
                         reading.rssi >= POPUP_RSSI
@@ -214,6 +244,72 @@ class PodsScanService : Service() {
         publishDiag(now, force = false)
     }
 
+    private fun mergeAapIntoLast(aap: AapState) {
+        val current = PodsBus.last ?: if (aap.connected &&
+            (aap.leftBattery != null || aap.rightBattery != null || aap.caseBattery != null)
+        ) {
+            PodsReading(
+                modelCode = 0x2720,
+                modelName = aap.deviceName ?: "AirPods",
+                left = aap.leftBattery ?: -1,
+                right = aap.rightBattery ?: -1,
+                casePct = aap.caseBattery ?: -1,
+                leftCharging = aap.leftCharging ?: false,
+                rightCharging = aap.rightCharging ?: false,
+                caseCharging = aap.caseCharging ?: false,
+                leftPlacement = aap.leftPlacement ?: PodPlacement.DISCONNECTED,
+                rightPlacement = aap.rightPlacement ?: PodPlacement.DISCONNECTED,
+                isCaseOpen = false,
+                rssi = -55,
+                timeMs = SystemClock.elapsedRealtime()
+            )
+        } else {
+            return
+        }
+        PodsBus.last = applyAapOverrides(current, aap)
+        if (aap.connected) {
+            PodsBus.statusText = if (PodsBus.last?.isCaseOpen == true) "Case Open" else "Connected"
+        }
+    }
+
+    private fun applyAapOverrides(r: PodsReading, aap: AapState): PodsReading {
+        if (!aap.connected) return r
+        return r.copy(
+            left = aap.leftBattery ?: r.left,
+            right = aap.rightBattery ?: r.right,
+            casePct = aap.caseBattery ?: r.casePct,
+            leftCharging = aap.leftCharging ?: r.leftCharging,
+            rightCharging = aap.rightCharging ?: r.rightCharging,
+            caseCharging = aap.caseCharging ?: r.caseCharging,
+            leftPlacement = aap.leftPlacement ?: r.leftPlacement,
+            rightPlacement = aap.rightPlacement ?: r.rightPlacement
+        )
+    }
+
+    private fun handleEarMediaControl(left: PodPlacement?, right: PodPlacement?) {
+        if (!PodsPrefs.isAutoPlayPause(this)) return
+        if (left == null || right == null) return
+        val anyInEar = left == PodPlacement.IN_EAR || right == PodPlacement.IN_EAR
+        val prev = wasInEar
+        wasInEar = anyInEar
+        if (prev == null || prev == anyInEar) return
+
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (!anyInEar && am.isMusicActive) {
+            sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            pausedByEarDetection = true
+        } else if (anyInEar && pausedByEarDetection && !am.isMusicActive) {
+            sendMediaKey(am, KeyEvent.KEYCODE_MEDIA_PLAY)
+            pausedByEarDetection = false
+        }
+    }
+
+    private fun sendMediaKey(am: AudioManager, keyCode: Int) {
+        val now = SystemClock.uptimeMillis()
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+
     private fun publishDiag(now: Long, force: Boolean) {
         if (!force && now - lastDiagMs < 500) return
         lastDiagMs = now
@@ -222,8 +318,9 @@ class PodsScanService : Service() {
     }
 
     private fun updateNotification(r: PodsReading, now: Long) {
-        val key = "${r.modelName}|${r.left}|${r.leftCharging}|${r.right}|${r.rightCharging}|${r.casePct}|${r.caseCharging}"
-        if (key == lastNotifKey || now - lastNotifMs < 2000) return
+        val ancLabel = PodsBus.aap.ancMode?.label ?: ""
+        val key = "${r.modelName}|${r.left}|${r.leftCharging}|${r.right}|${r.rightCharging}|${r.casePct}|${r.caseCharging}|$ancLabel"
+        if (key == lastNotifKey || now - lastNotifMs < 1500) return
         lastNotifKey = key
         lastNotifMs = now
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -255,15 +352,16 @@ class PodsScanService : Service() {
             "R ${PodsFormat.pct(r.right, r.rightCharging)}  •  " +
             "Case ${PodsFormat.pct(r.casePct, r.caseCharging)}"
 
+        val ancLabel = PodsBus.aap.ancMode?.let { " • ${it.label}" } ?: ""
         val customView = RemoteViews(packageName, R.layout.notif_airpods).apply {
-            setTextViewText(R.id.notifTitle, r.modelName)
+            setTextViewText(R.id.notifTitle, "${r.modelName}$ancLabel")
             setTextViewText(R.id.notifLeft, PodsFormat.pct(r.left, r.leftCharging))
             setTextViewText(R.id.notifRight, PodsFormat.pct(r.right, r.rightCharging))
             setTextViewText(R.id.notifCase, PodsFormat.pct(r.casePct, r.caseCharging))
         }
 
         val builder = baseNotificationBuilder()
-            .setContentTitle(r.modelName)
+            .setContentTitle("${r.modelName}$ancLabel")
             .setContentText(summary)
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .setCustomContentView(customView)
@@ -302,6 +400,8 @@ class PodsScanService : Service() {
 
     override fun onDestroy() {
         stopScan()
+        AapClient.setListener(null)
+        AapClient.disconnect()
         PopupOverlay.dismiss(this)
         PodsBus.running = false
         if (PodsBus.statusText.isEmpty() || PodsBus.statusText == "Listening for AirPods…" ||
@@ -317,6 +417,7 @@ class PodsScanService : Service() {
     companion object {
         const val ACTION_STOP = "com.nilkanth.airpods.STOP"
         const val ACTION_SHOW_POPUP = "com.nilkanth.airpods.SHOW_POPUP"
+        const val ACTION_RECONNECT_AAP = "com.nilkanth.airpods.RECONNECT_AAP"
         private const val CHANNEL_ID = "pods_battery"
         private const val NOTIF_ID = 1001
 
@@ -324,5 +425,6 @@ class PodsScanService : Service() {
         private const val POPUP_RSSI = -75
         private const val APPEAR_GAP_MS = 10_000L
         private const val CACHE_TTL_MS = 120_000L
+        private const val AAP_RETRY_GAP_MS = 15_000L
     }
 }

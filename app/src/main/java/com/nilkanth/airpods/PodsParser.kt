@@ -13,6 +13,8 @@ data class PodsReading(
     val leftCharging: Boolean,
     val rightCharging: Boolean,
     val caseCharging: Boolean,
+    val leftPlacement: PodPlacement = PodPlacement.DISCONNECTED,
+    val rightPlacement: PodPlacement = PodPlacement.DISCONNECTED,
     val isCaseOpen: Boolean,
     val rssi: Int,
     val timeMs: Long
@@ -60,12 +62,12 @@ object PodsParser {
      * [data] is ScanRecord.getManufacturerSpecificData(0x004C), i.e. WITHOUT the company id:
      *  [0]=0x07 type (Proximity Pairing)
      *  [1]=length (0x19 = 25 for official Apple devices)
-     *  [2]=0x01 plaintext status prefix (other prefixes are encrypted/identity frames with garbage offsets)
-     *  [3..4]=model code (e.g. 0x2720 for AirPods Pro 3)
-     *  [5]=status byte (bit 5 = primary pod; bit 6 = this pod in case; bit 4 = one pod in case; bit 2 = both in case)
+     *  [2]=0x01 plaintext status prefix
+     *  [3..4]=model code
+     *  [5]=status byte
      *  [6]=battery nibbles (left/right)
-     *  [7]=charging flags (bits 4..6) + case battery (low nibble)
-     *  [8]=case lid state byte (bit 3 == 0 -> lid open, when in-case pod is broadcasting)
+     *  [7]=charging flags + case battery
+     *  [8]=case lid state byte
      */
     fun parse(data: ByteArray, rssi: Int, nowMs: Long): PodsReading? {
         if (data.size < 8 || data[0] != 0x07.toByte() || data[2] != 0x01.toByte()) return null
@@ -75,7 +77,6 @@ object PodsParser {
         val pods = data[6].toInt() and 0xFF
         val flags = data[7].toInt() and 0xFF
 
-        // Bit 5 (0x20) of status: set -> LEFT is primary (lower nibble), clear -> values are flipped (LEFT is upper nibble).
         val areValuesFlipped = (status and 0x20) == 0
 
         val highNibble = (pods shr 4) and 0x0F
@@ -88,14 +89,31 @@ object PodsParser {
         val rightPct = level(rightRaw)
         val casePct = level(flags and 0x0F)
 
-        // Drop completely empty frames where no battery level is valid
         if (leftPct < 0 && rightPct < 0 && casePct < 0) return null
 
         val leftCharging = if (areValuesFlipped) (flags and 0x20) != 0 else (flags and 0x10) != 0
         val rightCharging = if (areValuesFlipped) (flags and 0x10) != 0 else (flags and 0x20) != 0
         val caseCharging = (flags and 0x40) != 0
 
-        // Lid open state from byte [8] is reliable when at least one pod in the case is broadcasting (bit 6 or bit 2).
+        // In-ear bits from BLE status byte
+        val isThisInCase = (status and 0x40) != 0
+        val bothInCase = (status and 0x04) != 0
+        val leftInEarBit = if (areValuesFlipped xor isThisInCase) (status and 0x08) != 0 else (status and 0x02) != 0
+        val rightInEarBit = if (areValuesFlipped xor isThisInCase) (status and 0x02) != 0 else (status and 0x08) != 0
+
+        val leftPlacement = when {
+            leftPct < 0 -> PodPlacement.DISCONNECTED
+            bothInCase || (leftCharging && !leftInEarBit) -> PodPlacement.IN_CASE
+            leftInEarBit -> PodPlacement.IN_EAR
+            else -> PodPlacement.NOT_IN_EAR
+        }
+        val rightPlacement = when {
+            rightPct < 0 -> PodPlacement.DISCONNECTED
+            bothInCase || (rightCharging && !rightInEarBit) -> PodPlacement.IN_CASE
+            rightInEarBit -> PodPlacement.IN_EAR
+            else -> PodPlacement.NOT_IN_EAR
+        }
+
         val lidReliable = (status and 0x44) != 0
         val hasCaseContext = (status and 0x54) != 0
         val isCaseOpen = when {
@@ -112,13 +130,14 @@ object PodsParser {
             leftCharging = leftCharging,
             rightCharging = rightCharging,
             caseCharging = caseCharging,
+            leftPlacement = leftPlacement,
+            rightPlacement = rightPlacement,
             isCaseOpen = isCaseOpen,
             rssi = rssi,
             timeMs = nowMs
         )
     }
 
-    // Nibble 0..10 = 0..100 %, 0xF = unknown. 11..14 have been seen as ">100 %" -> clamp.
     private fun level(nibble: Int): Int = when (nibble) {
         in 0..10 -> nibble * 10
         in 11..14 -> 100
@@ -136,10 +155,11 @@ object PodsFormat {
     fun pctOnly(level: Int): String = if (level < 0) "--" else "$level%"
 }
 
-/** Persistent user settings for popup and monitoring behavior. */
+/** Persistent user settings for popup, ear detection, and monitoring behavior. */
 object PodsPrefs {
     private const val PREFS_NAME = "airpods_prefs"
     private const val KEY_POPUP = "popup_enabled"
+    private const val KEY_AUTO_PLAY_PAUSE = "auto_play_pause"
 
     fun isPopupEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -151,11 +171,23 @@ object PodsPrefs {
             .putBoolean(KEY_POPUP, enabled)
             .apply()
     }
+
+    fun isAutoPlayPause(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_PLAY_PAUSE, true)
+
+    fun setAutoPlayPause(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_PLAY_PAUSE, enabled)
+            .apply()
+    }
 }
 
-/** In-process event hub between the scan service and the UI. */
+/** In-process event hub between the scan service, AAP client, and the UI. */
 object PodsBus {
     @Volatile var last: PodsReading? = null
+    @Volatile var aap: AapState = AapState()
     @Volatile var diag: PodsDiag = PodsDiag()
     @Volatile var statusText: String = "Ready to scan"
     @Volatile var running: Boolean = false
