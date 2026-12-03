@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Ear tip -->
+    <path
+        android:fillColor="#D1D1D6"
+        android:pathData="M13,13 C10.5,13 9,15.5 9,18.5 C9,21.5 10.5,24 13,24 L15,24 L15,13 Z" />
+    <!-- Main body + stem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M19,9 C14.5,9 12,13 12,18.5 C12,23.5 14.5,27 18.5,27.6 L18.5,39.5 C18.5,41.2 19.8,42.5 21.5,42.5 C23.2,42.5 24.5,41.2 24.5,39.5 L24.5,18.5 C24.5,13 22.5,9 19,9 Z" />
+    <!-- Acoustic vent -->
+    <path
+        android:fillColor="#3A3A3C"
+        android:pathData="M18.5,14.5 C18.5,13.7 19.2,13 20,13 L21.5,13 C22.3,13 23,13.7 23,14.5 L23,18.5 C23,19.3 22.3,20 21.5,20 L20,20 C19.2,20 18.5,19.3 18.5,18.5 Z" />
+    <!-- Stem chrome cap -->
+    <path
+        android:fillColor="#AEAEB2"
+        android:pathData="M19.5,39.5 L23.5,39.5 C23.5,40.8 22.6,41.8 21.5,41.8 C20.4,41.8 19.5,40.8 19.5,39.5 Z" />
+</vector>

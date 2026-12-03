@@ -1,4 +1,4 @@
-package com.example.airpods
+package com.nilkanth.airpods
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -20,13 +20,15 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.provider.Settings
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 
 /**
- * Foreground service that keeps scanning for AirPods broadcasts, publishes the result to [PodsBus],
- * keeps a battery notification up to date and shows the "case opened" popup.
+ * Foreground service that scans for AirPods BLE broadcasts, updates [PodsBus],
+ * maintains a rich battery notification, and triggers the iPhone-style popup on case open.
  */
 class PodsScanService : Service() {
 
@@ -41,7 +43,7 @@ class PodsScanService : Service() {
     private var lastPacketMs = 0L
     private var lastDiagMs = 0L
     private var lastNotifMs = 0L
-    private var lastNotifText = ""
+    private var lastNotifKey = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -50,25 +52,31 @@ class PodsScanService : Service() {
         PodsBus.running = true
         createChannel()
         try {
-            val n = buildNotification("AirPods શોધી રહ્યા છીએ... કેસ ખોલો")
+            val n = buildScanningNotification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             } else {
                 startForeground(NOTIF_ID, n)
             }
         } catch (e: Exception) {
-            PodsBus.statusText = "સર્વિસ શરૂ ન થઈ: ${e.javaClass.simpleName}"
+            PodsBus.statusText = "Unable to start monitor: ${e.javaClass.simpleName}"
             stopSelf()
             return
         }
-        PodsBus.statusText = "AirPods શોધી રહ્યા છીએ... કેસ ખોલો"
+        PodsBus.statusText = "Listening for AirPods…"
         PodsBus.notifyChanged()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_SHOW_POPUP -> {
+                PodsBus.last?.let { PopupOverlay.show(this, it) }
+                return START_NOT_STICKY
+            }
         }
         startScan()
         return START_NOT_STICKY
@@ -82,26 +90,25 @@ class PodsScanService : Service() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            fail("Bluetooth (Nearby devices) પરમિશન જરૂરી છે")
+            fail("Bluetooth permission required")
             return
         }
 
         val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
         if (adapter == null || !adapter.isEnabled) {
-            fail("કૃપા કરીને Bluetooth ચાલુ કરો")
+            fail("Turn on Bluetooth to connect")
             return
         }
 
-        // We do not declare neverForLocation, so Android needs Location to be switched on for scan results.
         val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         if (!LocationManagerCompat.isLocationEnabled(lm)) {
-            fail("ફોનનું Location (GPS) ચાલુ કરો, નહિતર BLE પરિણામ નથી આવતા")
+            fail("Turn on Location (GPS) for Bluetooth LE scanning")
             return
         }
 
         val sc = adapter.bluetoothLeScanner
         if (sc == null) {
-            fail("BLE Scanner ઉપલબ્ધ નથી")
+            fail("Bluetooth LE scanner unavailable")
             return
         }
         scanner = sc
@@ -109,15 +116,16 @@ class PodsScanService : Service() {
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
-            // Also report extended (BLE 5) advertisements; the default only reports legacy ones.
             .setLegacy(false)
             .build()
 
         try {
             sc.startScan(null, settings, scanCallback)
             scanning = true
+            PodsBus.statusText = "Open your AirPods case"
+            PodsBus.notifyChanged()
         } catch (e: Exception) {
-            fail("સ્કેન શરૂ ન થયું: ${e.javaClass.simpleName}")
+            fail("Scan failed: ${e.javaClass.simpleName}")
         }
     }
 
@@ -149,7 +157,7 @@ class PodsScanService : Service() {
 
         override fun onScanFailed(errorCode: Int) {
             scanning = false
-            fail("સ્કેન નિષ્ફળ (error $errorCode)")
+            fail("Scan error ($errorCode)")
         }
     }
 
@@ -169,10 +177,10 @@ class PodsScanService : Service() {
                     val appeared = now - lastPacketMs > APPEAR_GAP_MS
                     lastPacketMs = now
                     PodsBus.last = reading
-                    PodsBus.statusText = ""
+                    PodsBus.statusText = if (reading.isCaseOpen) "Case Open" else "Connected"
                     publishDiag(now, force = true)
                     updateNotification(reading, now)
-                    if (appeared && reading.rssi >= POPUP_RSSI) {
+                    if (PodsPrefs.isPopupEnabled(this) && appeared && reading.rssi >= POPUP_RSSI) {
                         PopupOverlay.show(this, reading)
                     }
                     return
@@ -190,23 +198,65 @@ class PodsScanService : Service() {
     }
 
     private fun updateNotification(r: PodsReading, now: Long) {
-        val text = "L ${PodsFormat.pct(r.left, r.leftCharging)}  •  " +
-            "R ${PodsFormat.pct(r.right, r.rightCharging)}  •  " +
-            "Case ${PodsFormat.pct(r.casePct, r.caseCharging)}"
-        if (text == lastNotifText || now - lastNotifMs < 2000) return
-        lastNotifText = text
+        val key = "${r.modelName}|${r.left}|${r.leftCharging}|${r.right}|${r.rightCharging}|${r.casePct}|${r.caseCharging}"
+        if (key == lastNotifKey || now - lastNotifMs < 2000) return
+        lastNotifKey = key
         lastNotifMs = now
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification(text))
+        nm.notify(NOTIF_ID, buildReadingNotification(r))
     }
 
     private fun createChannel() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val ch = NotificationChannel(CHANNEL_ID, "AirPods બેટરી", NotificationManager.IMPORTANCE_LOW)
+        val ch = NotificationChannel(
+            CHANNEL_ID,
+            "AirPods Battery",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Live AirPods battery levels"
+            setShowBadge(false)
+        }
         nm.createNotificationChannel(ch)
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildScanningNotification(): Notification {
+        return baseNotificationBuilder()
+            .setContentTitle("AirPods")
+            .setContentText("Listening for AirPods nearby…")
+            .build()
+    }
+
+    private fun buildReadingNotification(r: PodsReading): Notification {
+        val summary = "L ${PodsFormat.pct(r.left, r.leftCharging)}  •  " +
+            "R ${PodsFormat.pct(r.right, r.rightCharging)}  •  " +
+            "Case ${PodsFormat.pct(r.casePct, r.caseCharging)}"
+
+        val customView = RemoteViews(packageName, R.layout.notif_airpods).apply {
+            setTextViewText(R.id.notifTitle, r.modelName)
+            setTextViewText(R.id.notifLeft, PodsFormat.pct(r.left, r.leftCharging))
+            setTextViewText(R.id.notifRight, PodsFormat.pct(r.right, r.rightCharging))
+            setTextViewText(R.id.notifCase, PodsFormat.pct(r.casePct, r.caseCharging))
+        }
+
+        val builder = baseNotificationBuilder()
+            .setContentTitle(r.modelName)
+            .setContentText(summary)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(customView)
+
+        if (Settings.canDrawOverlays(this)) {
+            val popupIntent = PendingIntent.getService(
+                this, 2,
+                Intent(this, PodsScanService::class.java).setAction(ACTION_SHOW_POPUP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(0, "Show Card", popupIntent)
+        }
+
+        return builder.build()
+    }
+
+    private fun baseNotificationBuilder(): NotificationCompat.Builder {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -217,33 +267,36 @@ class PodsScanService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("AirPods")
-            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_airpods_notif)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(open)
-            .addAction(0, "બંધ કરો", stop)
-            .build()
+            .addAction(0, "Stop", stop)
     }
 
     override fun onDestroy() {
         stopScan()
         PopupOverlay.dismiss(this)
         PodsBus.running = false
-        if (PodsBus.statusText.isEmpty()) PodsBus.statusText = "સર્વિસ બંધ છે"
+        if (PodsBus.statusText.isEmpty() || PodsBus.statusText == "Listening for AirPods…" ||
+            PodsBus.statusText == "Open your AirPods case" || PodsBus.statusText == "Connected" ||
+            PodsBus.statusText == "Case Open"
+        ) {
+            PodsBus.statusText = "Monitor paused"
+        }
         PodsBus.notifyChanged()
         super.onDestroy()
     }
 
     companion object {
-        const val ACTION_STOP = "com.example.airpods.STOP"
+        const val ACTION_STOP = "com.nilkanth.airpods.STOP"
+        const val ACTION_SHOW_POPUP = "com.nilkanth.airpods.SHOW_POPUP"
         private const val CHANNEL_ID = "pods_battery"
         private const val NOTIF_ID = 1001
 
-        // Same threshold the project already used (-95) so far-away pods still show up.
         private const val MIN_RSSI = -95
-        // Popup only when the pods are reasonably close and nothing was heard for 10 s (case just opened).
         private const val POPUP_RSSI = -75
         private const val APPEAR_GAP_MS = 10_000L
     }

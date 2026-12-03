@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left AirPod -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,36 C28.5,36 25,40.2 25,45.5 C25,50.5 28.2,54.2 33,54.8 L33,71 C33,73.2 34.8,75 37,75 C39.2,75 41,73.2 41,71 L41,45.5 C41,40.2 38.5,36 34,36 Z" />
+    <path
+        android:fillColor="#2C2C2E"
+        android:pathData="M28,43.5 C28,41.8 29.3,40.5 31,40.5 L32,40.5 C32.8,40.5 33.5,41.2 33.5,42 L33.5,47 C33.5,47.8 32.8,48.5 32,48.5 L31,48.5 C29.3,48.5 28,47.2 28,45.5 Z" />
+    <!-- Right AirPod -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M74,36 C79.5,36 83,40.2 83,45.5 C83,50.5 79.8,54.2 75,54.8 L75,71 C75,73.2 73.2,75 71,75 C68.8,75 67,73.2 67,71 L67,45.5 C67,40.2 69.5,36 74,36 Z" />
+    <path
+        android:fillColor="#2C2C2E"
+        android:pathData="M80,43.5 C80,41.8 78.7,40.5 77,40.5 L76,40.5 C75.2,40.5 74.5,41.2 74.5,42 L74.5,47 C74.5,47.8 75.2,48.5 76,48.5 L77,48.5 C78.7,48.5 80,47.2 80,45.5 Z" />
+    <!-- Subtle green battery arc accent at bottom -->
+    <path
+        android:strokeColor="#34C759"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:pathData="M43,83 Q54,87 65,83" />
+</vector>

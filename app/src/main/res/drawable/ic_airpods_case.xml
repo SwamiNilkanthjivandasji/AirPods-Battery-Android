@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Case outer body -->
+    <path
+        android:fillColor="#F2F2F7"
+        android:pathData="M14,10 L34,10 C38.4,10 42,13.6 42,18 L42,31 C42,35.4 38.4,39 34,39 L14,39 C9.6,39 6,35.4 6,31 L6,18 C6,13.6 9.6,10 14,10 Z" />
+    <!-- Subtle bottom shadow -->
+    <path
+        android:fillColor="#E5E5EA"
+        android:pathData="M6,21 L42,21 L42,31 C42,35.4 38.4,39 34,39 L14,39 C9.6,39 6,35.4 6,31 Z" />
+    <!-- Lid seam -->
+    <path
+        android:strokeColor="#C7C7CC"
+        android:strokeWidth="1.2"
+        android:pathData="M6,20.5 L42,20.5" />
+    <!-- Opening notch -->
+    <path
+        android:fillColor="#AEAEB2"
+        android:pathData="M19,19.3 L29,19.3 C29.6,19.3 30,19.7 30,20.2 C30,20.7 29.6,21.1 29,21.1 L19,21.1 C18.4,21.1 18,20.7 18,20.2 C18,19.7 18.4,19.3 19,19.3 Z" />
+    <!-- Front status LED -->
+    <path
+        android:fillColor="#34C759"
+        android:pathData="M24,25.5 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" />
+</vector>

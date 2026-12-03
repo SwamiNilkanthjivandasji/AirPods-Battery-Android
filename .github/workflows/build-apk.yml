@@ -34,5 +34,5 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: AirPodsPro3-Battery-APK
+          name: AirPods-Battery-APK
           path: app/build/outputs/apk/debug/app-debug.apk

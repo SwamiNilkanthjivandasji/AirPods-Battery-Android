@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="app_bg">#000000</color>
+    <color name="card_bg">#1C1C1E</color>
+    <color name="card_elevated">#2C2C2E</color>
+    <color name="card_stroke">#2C2C2E</color>
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#8E8E93</color>
+    <color name="ios_green">#34C759</color>
+    <color name="ios_orange">#FF9500</color>
+    <color name="ios_red">#FF3B30</color>
+    <color name="ios_blue">#0A84FF</color>
+</resources>
