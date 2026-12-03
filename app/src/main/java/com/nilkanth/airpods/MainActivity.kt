@@ -49,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var switchPopup: SwitchMaterial
     private lateinit var switchEarDetect: SwitchMaterial
     private lateinit var switchConvAware: SwitchMaterial
+    private lateinit var switchChargeLimit85: SwitchMaterial
     private lateinit var tvOverlaySub: TextView
     private lateinit var btnGrantOverlay: MaterialButton
     private lateinit var btnPreviewPopup: MaterialButton
@@ -91,6 +92,7 @@ class MainActivity : AppCompatActivity() {
         switchPopup = findViewById(R.id.switchPopup)
         switchEarDetect = findViewById(R.id.switchEarDetect)
         switchConvAware = findViewById(R.id.switchConvAware)
+        switchChargeLimit85 = findViewById(R.id.switchChargeLimit85)
         tvOverlaySub = findViewById(R.id.tvOverlaySub)
         btnGrantOverlay = findViewById(R.id.btnGrantOverlay)
         btnPreviewPopup = findViewById(R.id.btnPreviewPopup)
@@ -137,6 +139,14 @@ class MainActivity : AppCompatActivity() {
             if (updatingSwitches) return@setOnCheckedChangeListener
             if (PodsBus.aap.connected) {
                 AapClient.setConversationalAwareness(isChecked)
+            }
+        }
+
+        switchChargeLimit85.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingSwitches) return@setOnCheckedChangeListener
+            PodsPrefs.setChargeLimit85(this, isChecked)
+            if (PodsBus.aap.connected) {
+                AapClient.setChargeLimit85(isChecked)
             }
         }
 
@@ -280,6 +290,7 @@ class MainActivity : AppCompatActivity() {
         updatingSwitches = true
         switchService.isChecked = PodsBus.running
         switchEarDetect.isChecked = PodsPrefs.isAutoPlayPause(this)
+        switchChargeLimit85.isChecked = PodsPrefs.isChargeLimit85(this)
         updatingSwitches = false
 
         renderAapState()

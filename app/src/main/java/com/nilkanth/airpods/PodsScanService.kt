@@ -53,6 +53,7 @@ class PodsScanService : Service() {
 
     private var wasInEar: Boolean? = null
     private var pausedByEarDetection = false
+    private var charge85AlertSent = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -77,7 +78,10 @@ class PodsScanService : Service() {
             PodsBus.aap = aapState
             mergeAapIntoLast(aapState)
             handleEarMediaControl(aapState.leftPlacement, aapState.rightPlacement)
-            PodsBus.last?.let { updateNotification(it, SystemClock.elapsedRealtime()) }
+            PodsBus.last?.let {
+                checkChargeLimitAlert(it)
+                updateNotification(it, SystemClock.elapsedRealtime())
+            }
             PodsBus.notifyChanged()
         }
         AapClient.ensureConnected(this)
@@ -227,6 +231,7 @@ class PodsScanService : Service() {
                     PodsBus.last = reading
                     PodsBus.statusText = if (reading.isCaseOpen) "Case Open" else "Connected"
                     publishDiag(now, force = true)
+                    checkChargeLimitAlert(reading)
                     updateNotification(reading, now)
                     handleEarMediaControl(reading.leftPlacement, reading.rightPlacement)
 
@@ -308,6 +313,39 @@ class PodsScanService : Service() {
         val now = SystemClock.uptimeMillis()
         am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
         am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+
+    private fun checkChargeLimitAlert(r: PodsReading) {
+        if (!PodsPrefs.isChargeLimit85(this)) return
+        val anyCharging = r.leftCharging || r.rightCharging
+        val reached85 = (r.leftCharging && r.left >= 85) || (r.rightCharging && r.right >= 85)
+
+        if (!anyCharging) {
+            charge85AlertSent = false
+            return
+        }
+        if (reached85 && !charge85AlertSent) {
+            charge85AlertSent = true
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val alertCh = NotificationChannel(
+                CHARGE_ALERT_CHANNEL_ID,
+                "Battery Charge Limit",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            nm.createNotificationChannel(alertCh)
+            val open = PendingIntent.getActivity(
+                this, 3, Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val notif = NotificationCompat.Builder(this, CHARGE_ALERT_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_airpods_notif)
+                .setContentTitle("${r.modelName} reached 85%")
+                .setContentText("Take earbuds out of the case to preserve battery health.")
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build()
+            nm.notify(CHARGE_ALERT_NOTIF_ID, notif)
+        }
     }
 
     private fun publishDiag(now: Long, force: Boolean) {
@@ -420,6 +458,8 @@ class PodsScanService : Service() {
         const val ACTION_RECONNECT_AAP = "com.nilkanth.airpods.RECONNECT_AAP"
         private const val CHANNEL_ID = "pods_battery"
         private const val NOTIF_ID = 1001
+        private const val CHARGE_ALERT_CHANNEL_ID = "pods_charge_limit"
+        private const val CHARGE_ALERT_NOTIF_ID = 1002
 
         private const val MIN_RSSI = -95
         private const val POPUP_RSSI = -75

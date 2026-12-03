@@ -160,6 +160,7 @@ object PodsPrefs {
     private const val PREFS_NAME = "airpods_prefs"
     private const val KEY_POPUP = "popup_enabled"
     private const val KEY_AUTO_PLAY_PAUSE = "auto_play_pause"
+    private const val KEY_CHARGE_LIMIT_85 = "charge_limit_85"
 
     fun isPopupEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -180,6 +181,17 @@ object PodsPrefs {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AUTO_PLAY_PAUSE, enabled)
+            .apply()
+    }
+
+    fun isChargeLimit85(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_CHARGE_LIMIT_85, true)
+
+    fun setChargeLimit85(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_CHARGE_LIMIT_85, enabled)
             .apply()
     }
 }

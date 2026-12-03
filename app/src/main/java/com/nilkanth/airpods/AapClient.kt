@@ -2,7 +2,6 @@ package com.nilkanth.airpods
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -57,6 +56,7 @@ data class AapState(
     val ancMode: AncMode? = null,
     val earDetectionEnabled: Boolean? = null,
     val conversationalAwareness: Boolean? = null,
+    val chargeLimitEnabled: Boolean? = null,
     val leftPlacement: PodPlacement? = null,
     val rightPlacement: PodPlacement? = null,
     val leftBattery: Int? = null,
@@ -69,7 +69,8 @@ data class AapState(
 
 /**
  * Manages the Apple Accessory Protocol (AAP) L2CAP connection (PSM 0x1001) for
- * Noise Control (ANC/Transparency/Adaptive/Off), In-Ear Detection, and 1%-resolution battery.
+ * Noise Control (ANC/Transparency/Adaptive/Off), In-Ear Detection, Optimized Charge Limit,
+ * and 1%-resolution battery.
  */
 object AapClient {
     private const val PSM_AAP = 0x1001
@@ -80,6 +81,7 @@ object AapClient {
     @Volatile private var socket: BluetoothSocket? = null
     @Volatile private var connectJob: Job? = null
     @Volatile private var primaryIsLeft: Boolean = true
+    @Volatile private var pendingAncMode: AncMode? = null
     @Volatile var state: AapState = AapState()
         private set
 
@@ -111,10 +113,9 @@ object AapClient {
                 return@launch
             }
 
-            // Retry up to 3 times because AirPods may still be finishing classic BT handshake
             for (attempt in 1..3) {
                 if (!isActive) return@launch
-                if (connectToDevice(device)) return@launch
+                if (connectToDevice(app, device)) return@launch
                 if (attempt < 3) delay(1500L * attempt)
             }
             updateState(AapState(connected = false))
@@ -124,6 +125,7 @@ object AapClient {
     fun disconnect() {
         connectJob?.cancel()
         connectJob = null
+        pendingAncMode = null
         scope.launch {
             disconnectInternal()
             updateState(AapState(connected = false))
@@ -131,7 +133,29 @@ object AapClient {
     }
 
     fun setAncMode(mode: AncMode) {
-        sendControl(0x0D, mode.wireValue)
+        if (socket == null || !state.connected) return
+
+        // If we know neither pod is in ear yet, queue it so it applies as soon as a pod is worn
+        val leftIn = state.leftPlacement == PodPlacement.IN_EAR
+        val rightIn = state.rightPlacement == PodPlacement.IN_EAR
+        val knowPlacements = state.leftPlacement != null || state.rightPlacement != null
+        if (knowPlacements && !leftIn && !rightIn) {
+            pendingAncMode = mode
+            updateState(state.copy(ancMode = mode))
+            return
+        }
+
+        pendingAncMode = null
+        sendAncNow(mode)
+    }
+
+    private fun sendAncNow(mode: AncMode) {
+        scope.launch {
+            if (mode == AncMode.OFF) {
+                writeControl(0x34, 0x01) // Allow Off Option
+            }
+            writeControl(0x0D, mode.wireValue)
+        }
         updateState(state.copy(ancMode = mode))
     }
 
@@ -145,16 +169,25 @@ object AapClient {
         updateState(state.copy(conversationalAwareness = enabled))
     }
 
+    fun setChargeLimit85(enabled: Boolean) {
+        sendControl(0x3B, if (enabled) 0x01 else 0x02)
+        updateState(state.copy(chargeLimitEnabled = enabled))
+    }
+
     private fun sendControl(controlId: Int, value: Int) {
+        scope.launch {
+            writeControl(controlId, value)
+        }
+    }
+
+    private suspend fun writeControl(controlId: Int, value: Int) {
         val packet = byteArrayOf(
             0x04, 0x00, 0x04, 0x00,
             0x09, 0x00,
             controlId.toByte(), value.toByte(),
             0x00, 0x00, 0x00
         )
-        scope.launch {
-            writePacket(packet)
-        }
+        writePacket(packet)
     }
 
     private suspend fun writePacket(bytes: ByteArray) {
@@ -173,7 +206,7 @@ object AapClient {
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun connectToDevice(device: BluetoothDevice): Boolean {
+    private suspend fun connectToDevice(context: Context, device: BluetoothDevice): Boolean {
         val sock = try {
             createL2capSocket(device, PSM_AAP)
         } catch (_: Exception) {
@@ -195,26 +228,7 @@ object AapClient {
                 0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x02, 0x00,
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
             )
-            val notif1 = byteArrayOf(
-                0x04, 0x00, 0x04, 0x00, 0x0F, 0x00,
-                0xFF.toByte(), 0xFF.toByte(), 0xEF.toByte(), 0xFF.toByte()
-            )
-            val notif2 = byteArrayOf(
-                0x04, 0x00, 0x04, 0x00, 0x0F, 0x00,
-                0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()
-            )
-            val initExt = byteArrayOf(
-                0x04, 0x00, 0x04, 0x00, 0x4D, 0x00, 0xD7.toByte(), 0x00,
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-            )
-
             sock.outputStream.write(handshake)
-            sock.outputStream.flush()
-            sock.outputStream.write(notif1)
-            sock.outputStream.flush()
-            sock.outputStream.write(notif2)
-            sock.outputStream.flush()
-            sock.outputStream.write(initExt)
             sock.outputStream.flush()
         } catch (_: Exception) {
             closeQuietly(sock)
@@ -223,14 +237,23 @@ object AapClient {
             return false
         }
 
-        // Read loop on this IO coroutine until socket closes
+        // Read loop: wait for ConnectResponse (0x0001) before enabling notifications & InitExt
         val buf = ByteArray(1024)
+        var notifSent = false
         try {
             val input = sock.inputStream
             while (scope.isActive) {
                 val len = input.read(buf)
                 if (len <= 0) break
-                handlePacket(buf.copyOfRange(0, len))
+                val raw = buf.copyOfRange(0, len)
+                val packetType = if (raw.size >= 2) le16(raw, 0) else -1
+
+                if (packetType == 0x0001 && !notifSent) {
+                    notifSent = true
+                    sendPostHandshakeInit(context, sock)
+                } else {
+                    handlePacket(raw)
+                }
             }
         } catch (_: IOException) {
         } finally {
@@ -241,6 +264,40 @@ object AapClient {
             }
         }
         return true
+    }
+
+    private suspend fun sendPostHandshakeInit(context: Context, sock: BluetoothSocket) {
+        val notif1 = byteArrayOf(
+            0x04, 0x00, 0x04, 0x00, 0x0F, 0x00,
+            0xFF.toByte(), 0xFF.toByte(), 0xEF.toByte(), 0xFF.toByte()
+        )
+        val notif2 = byteArrayOf(
+            0x04, 0x00, 0x04, 0x00, 0x0F, 0x00,
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte()
+        )
+        val initExt = byteArrayOf(
+            0x04, 0x00, 0x04, 0x00, 0x4D, 0x00, 0xD7.toByte(), 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        )
+        writeMutex.withLock {
+            withContext(Dispatchers.IO) {
+                try {
+                    sock.outputStream.write(notif1)
+                    sock.outputStream.flush()
+                    sock.outputStream.write(notif2)
+                    sock.outputStream.flush()
+                    sock.outputStream.write(initExt)
+                    sock.outputStream.flush()
+                } catch (_: IOException) {
+                }
+            }
+        }
+        // Enable 1-bud ANC & Off option and sync user's 85% charge cap preference
+        writeControl(0x1B, 0x01)
+        writeControl(0x34, 0x01)
+        if (PodsPrefs.isChargeLimit85(context)) {
+            writeControl(0x3B, 0x01)
+        }
     }
 
     private fun handlePacket(raw: ByteArray) {
@@ -272,12 +329,13 @@ object AapClient {
             val chargingByte = payload[offset + 3].toInt() and 0xFF
             offset += 5
 
-            if (pct > 100) continue
-            val isCharging = chargingByte == 0x01
+            // 0x04 = DISCONNECTED (reports pct=0 when case/bud is offline, not 0% battery)
+            if (pct > 100 || chargingByte == 0x04) continue
+            val isCharging = chargingByte == 0x01 || chargingByte == 0x05
 
             when (type) {
-                0x02 -> s = s.copy(leftBattery = pct, leftCharging = isCharging)
-                0x04 -> s = s.copy(rightBattery = pct, rightCharging = isCharging)
+                0x02 -> s = s.copy(rightBattery = pct, rightCharging = isCharging)
+                0x04 -> s = s.copy(leftBattery = pct, leftCharging = isCharging)
                 0x08 -> s = s.copy(caseBattery = pct, caseCharging = isCharging)
             }
         }
@@ -292,11 +350,17 @@ object AapClient {
         val left = if (primaryIsLeft) primary else secondary
         val right = if (primaryIsLeft) secondary else primary
         updateState(state.copy(leftPlacement = left, rightPlacement = right))
+
+        // Flush any queued ANC mode once at least one pod is placed in the ear
+        val queued = pendingAncMode
+        if (queued != null && (left == PodPlacement.IN_EAR || right == PodPlacement.IN_EAR)) {
+            pendingAncMode = null
+            sendAncNow(queued)
+        }
     }
 
     private fun decodeBudRole(payload: ByteArray) {
         if (payload.isEmpty()) return
-        // Byte 0 or 1 indicates primary bud role (0x01 = left, 0x02 = right)
         val role = payload[0].toInt() and 0xFF
         if (role == 0x01) primaryIsLeft = true
         else if (role == 0x02) primaryIsLeft = false
@@ -316,6 +380,9 @@ object AapClient {
             }
             0x28 -> decodeAppleBool(value)?.let { enabled ->
                 updateState(state.copy(conversationalAwareness = enabled))
+            }
+            0x3B -> decodeAppleBool(value)?.let { enabled ->
+                updateState(state.copy(chargeLimitEnabled = enabled))
             }
         }
     }
