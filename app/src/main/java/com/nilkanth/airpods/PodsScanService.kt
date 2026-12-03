@@ -61,6 +61,8 @@ class PodsScanService : Service() {
     private var wasInEar: Boolean? = null
     private var pausedByEarDetection = false
     private var charge85AlertSent = false
+    private var startedFromBtConnect = false
+    private var serviceStartedMs = 0L
 
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private val watchdogRunnable = object : Runnable {
@@ -69,7 +71,15 @@ class PodsScanService : Service() {
             if (PodsBus.last != null && !PodsBus.aap.connected &&
                 now - lastPacketMs > DISCONNECT_TIMEOUT_MS
             ) {
-                clearDisconnectedState()
+                clearDisconnectedStateAndStop()
+                return
+            }
+            // If woken up by a non-AirPods Bluetooth audio device and no AirPods appeared, stop cleanly
+            if (startedFromBtConnect && PodsBus.last == null && !PodsBus.aap.connected &&
+                now - serviceStartedMs > BT_WAKE_IDLE_TIMEOUT_MS
+            ) {
+                clearDisconnectedStateAndStop()
+                return
             }
             watchdogHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
         }
@@ -79,13 +89,14 @@ class PodsScanService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             val disconnected = when (intent.action) {
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> true
-                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED ->
+                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
+                android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED ->
                     intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1) == BluetoothProfile.STATE_DISCONNECTED
                 else -> false
             }
             if (disconnected) {
                 AapClient.disconnect()
-                clearDisconnectedState()
+                clearDisconnectedStateAndStop()
             }
         }
     }
@@ -109,13 +120,14 @@ class PodsScanService : Service() {
             return
         }
 
+        serviceStartedMs = SystemClock.elapsedRealtime()
         AapClient.setListener { aapState ->
             val wasConnected = PodsBus.aap.connected
             PodsBus.aap = aapState
             if (wasConnected && !aapState.connected &&
                 SystemClock.elapsedRealtime() - lastPacketMs > DISCONNECT_TIMEOUT_MS
             ) {
-                clearDisconnectedState()
+                clearDisconnectedStateAndStop()
                 return@setListener
             }
             mergeAapIntoLast(aapState)
@@ -131,6 +143,7 @@ class PodsScanService : Service() {
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(android.bluetooth.BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(btDisconnectReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -154,6 +167,7 @@ class PodsScanService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_RECONNECT_AAP -> {
+                startedFromBtConnect = true
                 AapClient.ensureConnected(this, forceReconnect = true)
             }
         }
@@ -408,9 +422,9 @@ class PodsScanService : Service() {
         PodsBus.notifyChanged()
     }
 
-    private fun clearDisconnectedState() {
+    private fun clearDisconnectedStateAndStop() {
         PodsBus.last = null
-        PodsBus.statusText = "Open your AirPods case"
+        PodsBus.statusText = "Disconnected"
         lastNotifKey = ""
         lastNotifMs = 0L
         wasCaseOpen = false
@@ -418,9 +432,8 @@ class PodsScanService : Service() {
         pausedByEarDetection = false
         charge85AlertSent = false
         PopupOverlay.dismiss(this)
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildScanningNotification())
         PodsBus.notifyChanged()
+        stopSelf()
     }
 
     private fun updateNotification(r: PodsReading, now: Long) {
@@ -541,5 +554,6 @@ class PodsScanService : Service() {
         private const val AAP_RETRY_GAP_MS = 15_000L
         private const val DISCONNECT_TIMEOUT_MS = 15_000L
         private const val WATCHDOG_INTERVAL_MS = 5_000L
+        private const val BT_WAKE_IDLE_TIMEOUT_MS = 25_000L
     }
 }

@@ -252,6 +252,10 @@ object AapClient {
                     notifSent = true
                     sendPostHandshakeInit(context, sock)
                 } else {
+                    if (packetType == 0x0004 && !notifSent) {
+                        notifSent = true
+                        sendPostHandshakeInit(context, sock)
+                    }
                     handlePacket(raw)
                 }
             }
