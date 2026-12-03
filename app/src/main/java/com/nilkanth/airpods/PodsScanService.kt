@@ -44,6 +44,8 @@ class PodsScanService : Service() {
     private var lastDiagMs = 0L
     private var lastNotifMs = 0L
     private var lastNotifKey = ""
+    private var wasCaseOpen = false
+    private var lastPopupMs = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -172,15 +174,37 @@ class PodsScanService : Service() {
                 pods++
                 lastHex = data.take(11).joinToString(" ") { "%02X".format(it) }
 
-                val reading = PodsParser.parse(data, result.rssi, now)
-                if (reading != null && result.rssi >= MIN_RSSI) {
+                val parsed = PodsParser.parse(data, result.rssi, now)
+                if (parsed != null && result.rssi >= MIN_RSSI) {
+                    val prev = PodsBus.last
+                    // Preserve last known case/pod levels for the same model when a single frame omits them (0xF)
+                    val reading = if (prev != null && prev.modelCode == parsed.modelCode &&
+                        now - prev.timeMs < CACHE_TTL_MS
+                    ) {
+                        parsed.copy(
+                            left = if (parsed.left >= 0) parsed.left else prev.left,
+                            right = if (parsed.right >= 0) parsed.right else prev.right,
+                            casePct = if (parsed.casePct >= 0) parsed.casePct else prev.casePct,
+                            caseCharging = if (parsed.casePct >= 0) parsed.caseCharging else false
+                        )
+                    } else {
+                        parsed
+                    }
+
                     val appeared = now - lastPacketMs > APPEAR_GAP_MS
+                    val caseJustOpened = !wasCaseOpen && reading.isCaseOpen && (now - lastPopupMs > APPEAR_GAP_MS)
+                    wasCaseOpen = reading.isCaseOpen
                     lastPacketMs = now
+
                     PodsBus.last = reading
                     PodsBus.statusText = if (reading.isCaseOpen) "Case Open" else "Connected"
                     publishDiag(now, force = true)
                     updateNotification(reading, now)
-                    if (PodsPrefs.isPopupEnabled(this) && appeared && reading.rssi >= POPUP_RSSI) {
+                    if (PodsPrefs.isPopupEnabled(this) &&
+                        (appeared || caseJustOpened) &&
+                        reading.rssi >= POPUP_RSSI
+                    ) {
+                        lastPopupMs = now
                         PopupOverlay.show(this, reading)
                     }
                     return
@@ -299,5 +323,6 @@ class PodsScanService : Service() {
         private const val MIN_RSSI = -95
         private const val POPUP_RSSI = -75
         private const val APPEAR_GAP_MS = 10_000L
+        private const val CACHE_TTL_MS = 120_000L
     }
 }
